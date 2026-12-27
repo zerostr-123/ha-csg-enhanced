@@ -194,7 +194,10 @@ class CSGConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 step_id=STEP_VALIDATE_SMS_CODE,
                 data_schema=schema,
                 errors=errors,
-                description_placeholders={"error_detail": error_detail},
+                description_placeholders={
+                    "phone_no": username,
+                    "error_detail": error_detail,
+                },
             )
 
         # sms code is present, validate with api
@@ -239,7 +242,10 @@ class CSGConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             step_id=STEP_VALIDATE_SMS_CODE,
             data_schema=schema,
             errors=errors,
-            description_placeholders={"error_detail": error_detail},
+            description_placeholders={
+                "phone_no": username,
+                "error_detail": error_detail,
+            },
         )
 
     async def async_step_csg_qr_login(
