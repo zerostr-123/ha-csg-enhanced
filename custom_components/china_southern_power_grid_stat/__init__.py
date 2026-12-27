@@ -10,7 +10,8 @@ from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from requests import RequestException
 from homeassistant.helpers import entity_registry
 from homeassistant.helpers.device_registry import DeviceEntry
 
@@ -65,7 +66,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             ),
         }
     )
-    if not await hass.async_add_executor_job(client.verify_login):
+    try:
+        logged_in = await hass.async_add_executor_job(client.verify_login)
+    except RequestException as err:
+        # 网络抖动/超时 ≠ 登录过期：交给 HA 自动退避重试，避免误报“需要重新登录”
+        _LOGGER.warning("CSG login check failed due to network error: %s", err)
+        raise ConfigEntryNotReady("Cannot reach CSG service") from err
+    if not logged_in:
         persistent_notification.async_create(
             hass,
             (
