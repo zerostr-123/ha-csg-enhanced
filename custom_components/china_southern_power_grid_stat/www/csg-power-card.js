@@ -8,6 +8,8 @@
  *         年度累计在窄卡片上分两行完整显示。
  * v1.5.3：兼容被改成中文 / 拼音的 entity_id —— 按注册表原名与集成属性
  *         自动定位数据源，卡片配置里的旧 ID 失效时也能自动回退。
+ * v1.6.3：当前月日历优先使用整月缓存，修复状态刷新后被实体 2 天数据刷回。
+ * v1.6.2：当前月日历用每日电费 JSON 补全整月。
  * v1.6.0：新增皮肤切换（标题栏 🎨 按钮）：默认蓝色 / 浅色卡片 / 自定义图片背景。
  *         选择存 localStorage，刷新不丢；也支持 YAML 里 skin / skin_image。
  */
@@ -883,6 +885,21 @@ const CSGPowerCard = class extends HTMLElement {
     let totalCost = parseFloat(costEntity?.state) || 0;
     let totalKwh = parseFloat(usageEntity?.state) || 0;
 
+    // v1.6.3：当前月优先采用已缓存的整月 JSON 数据，避免 HA 状态刷新时
+    // 被实体最近 2 天的数据刷回（顶部/日均对比/峰值/阶梯/日历统一口径）
+    const _curMonthKeyView = viewYear + '-' + viewMonth.toString().padStart(2, '0');
+    this._historyDataCache = this._historyDataCache || {};
+    let _curMonthFull = null;
+    if (isCurrentMonth && !isYearly) {
+      const _cached = this._historyDataCache[_curMonthKeyView];
+      const _entDays = usageEntity?.attributes?.this_month_by_day || [];
+      if (_cached && _cached.length > _entDays.length) {
+        _curMonthFull = _cached;
+        totalKwh = _cached.reduce((s, d) => s + (Number(d.kwh) || 0), 0);
+        totalCost = _cached.reduce((s, d) => s + (Number(d.charge) || 0), 0);
+      }
+    }
+
     // v1.5.3：电费实体被改名 / 找不到时，用明细里的真实分摊电费求和
     if (totalCost === 0 && usageEntity?.attributes) {
       const ua = usageEntity.attributes;
@@ -955,8 +972,18 @@ const CSGPowerCard = class extends HTMLElement {
       const cacheKey = viewYear + '-' + viewMonth.toString().padStart(2, '0');
       dailyData = this._historyDataCache[cacheKey] || [];
     } else {
-      // 当前月份 - 使用本月实体
-      dailyData = usageEntity?.attributes?.this_month_by_day || [];
+      // 当前月份 - 优先用已缓存的整月数据，否则退回实体最近几天
+      dailyData = _curMonthFull || (usageEntity?.attributes?.this_month_by_day || []);
+      // v1.6.2/v1.6.3：南网实时接口本月常只返回最近几天，日历缺日期；
+      // 集成每日电费 JSON 含整月已抄表数据，异步补全（有则覆盖，无则保留实体数据）
+      const _curMonthStr = viewYear + '-' + viewMonth.toString().padStart(2, '0');
+      const _daysInMonth = new Date(viewYear, viewMonth, 0).getDate();
+      const _elapsedDays = (viewYear === new Date().getFullYear() && viewMonth === new Date().getMonth() + 1)
+        ? new Date().getDate() : _daysInMonth;
+      if (dailyData.length < _elapsedDays) {
+        this._fetchCurrentMonthDays(viewYear, viewMonth, periodText,
+          usageEntity?.attributes?.this_month_by_day || [], totalCost, totalKwh);
+      }
     }
     
     if (dailyData.length > 0) {
@@ -1263,6 +1290,51 @@ const CSGPowerCard = class extends HTMLElement {
         console.log('[csg-power-card] JSON 读取失败:', e.message);
         showEmpty('数据文件暂不可用');
       });
+  }
+
+
+  // v1.6.2：当前月南网实时接口只返回最近几天时，用集成每日电费 JSON 补齐整月日历
+  _fetchCurrentMonthDays(viewYear, viewMonth, periodText, entityDays, fallbackCost, fallbackKwh) {
+    const _self = this;
+    const monthStr = viewYear + '-' + viewMonth.toString().padStart(2, '0');
+    this._monthKey = monthStr;
+    // 60 秒节流：状态频繁刷新时不重复请求同一份 JSON
+    const _now = Date.now();
+    if (this._curMonthFetch && this._curMonthFetch.month === monthStr
+        && _now - this._curMonthFetch.ts < 60000) return;
+    this._curMonthFetch = { month: monthStr, ts: _now };
+    fetch('/local/csg_daily_cost_history.json?_=' + _now)
+      .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(j => {
+        if (_self._monthKey !== monthStr || _self._viewMonthOffset !== 0) return;
+        const accounts = j.accounts || {};
+        const blk = accounts[Object.keys(accounts)[0]] || {};
+        const days = blk.days || {};
+        const prefix = monthStr + '-';
+        const dayData = Object.keys(days)
+          .filter(d => d.indexOf(prefix) === 0)
+          .sort()
+          .map(d => {
+            const row = days[d];
+            return {
+              date: d,
+              kwh: Number(row[0]) || 0,
+              charge: Number(row[1]) || 0,
+              tier: row[3],
+              tier_price: row[4]
+            };
+          });
+        // JSON 有更完整的当月数据时才覆盖，否则保留实体数据
+        const entityLen = (entityDays || []).length;
+        if (dayData.length <= entityLen) return;
+        _self._historyDataCache = _self._historyDataCache || {};
+        _self._historyDataCache[monthStr] = dayData;
+        // v1.6.3：走主渲染链路，保证顶部/日均对比/峰值/阶梯/日历口径一致；
+        // 60 秒节流保证不会重复请求或死循环
+        if (_self._viewMonthOffset === 0) _self._update();
+        else _self._updateHistoryUI(dayData, periodText, viewYear, viewMonth);
+      })
+      .catch(e => console.log('[v1.6.3] 当前月 JSON 补全失败:', e.message));
   }
 
   _renderCalendar(dailyData, isYearly, viewYear, viewMonth) {
