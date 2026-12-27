@@ -28,7 +28,8 @@ try:  # HA 2023.7+ ; kept optional so older cores still load this module
     from homeassistant.core import SupportsResponse
 except ImportError:  # pragma: no cover
     SupportsResponse = None
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, UpdateFailed
+from requests import RequestException
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import (
@@ -1147,21 +1148,48 @@ class CSGCoordinator(DataUpdateCoordinator):
     async def _async_refresh_client(self):
         """Refresh the client, update the user data.
         It cannot re-login if the session is invalidated.
+
+        Network hiccups (RequestException) are transient and must NOT be
+        mistaken for an expired login: retry a few times with a fresh client,
+        and only raise ConfigEntryAuthFailed when verify_login explicitly
+        reports NotLoggedIn. Otherwise raise UpdateFailed so HA retries on the
+        next interval instead of asking the user to re-scan the QR code.
         """
         _LOGGER.debug("Refreshing client")
+        client_data = {
+            CONF_AUTH_TOKEN: self._config[CONF_AUTH_TOKEN],
+            CONF_API_PROFILE: self._config.get(
+                CONF_API_PROFILE,
+                api_profile_for_login_type(self._config[CONF_LOGIN_TYPE]),
+            ),
+        }
         self._client = await self.hass.async_add_executor_job(
-            CSGClient.load,
-            {
-                CONF_AUTH_TOKEN: self._config[CONF_AUTH_TOKEN],
-                CONF_API_PROFILE: self._config.get(
-                    CONF_API_PROFILE,
-                    api_profile_for_login_type(self._config[CONF_LOGIN_TYPE]),
-                ),
-            },
+            CSGClient.load, client_data
         )
-        logged_in = await self.hass.async_add_executor_job(
-            self._client.verify_login,
-        )
+        logged_in = False
+        last_network_error = None
+        for attempt in range(3):
+            try:
+                logged_in = await self.hass.async_add_executor_job(
+                    self._client.verify_login,
+                )
+                break
+            except RequestException as err:
+                last_network_error = err
+                _LOGGER.warning(
+                    "CSG login check network error (attempt %d/3): %s",
+                    attempt + 1,
+                    err,
+                )
+                if attempt < 2:
+                    await asyncio.sleep(2 * (attempt + 1))
+                    # Rebuild the HTTP session in case the connection pool went stale
+                    self._client = await self.hass.async_add_executor_job(
+                        CSGClient.load, client_data
+                    )
+        if last_network_error is not None and not logged_in:
+            # Transient network problem, not an expired login: let HA retry.
+            raise UpdateFailed("Cannot reach CSG service") from last_network_error
         if not logged_in:
             _LOGGER.warning(
                 "%s: Login expired",
