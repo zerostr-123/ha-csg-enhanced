@@ -18,6 +18,11 @@
 
 ## 更新记录
 
+- **v1.6.4**：紧急修复 v1.6.3 的 `sensor.py` 导入错误——`UpdateFailed` 误从
+  `homeassistant.exceptions` 导入，导致集成加载失败（日志 `Error setting up entry ...` /
+  `cannot import name 'UpdateFailed'`）。已改为从 `homeassistant.helpers.update_coordinator` 导入，
+  集成可正常启动，卡片仍是 v1.6.3 的最新逻辑。
+
 - **v1.6.3**：修复「本月日历只剩最近 2 天」——南网实时接口本月常只返回最近几天，
   卡片改用集成每日电费缓存 JSON 补全整月，并优先使用缓存统一驱动顶部 / 日均 / 峰值 / 阶梯 /
   日历，避免 HA 状态刷新时被最近 2 天的实体数据刷回。同时修复集成健壮性：
