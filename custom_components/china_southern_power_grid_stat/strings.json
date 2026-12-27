@@ -31,7 +31,7 @@
         "title": "输入短信验证码",
         "description": "验证码已发送到: {phone_no}",
         "data": {
-          "code": "短信验证码"
+          "sms_code": "短信验证码"
         }
       },
       "qr_login": {
