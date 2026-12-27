@@ -28,13 +28,14 @@ try:  # HA 2023.7+ ; kept optional so older cores still load this module
     from homeassistant.core import SupportsResponse
 except ImportError:  # pragma: no cover
     SupportsResponse = None
-from homeassistant.exceptions import ConfigEntryAuthFailed, UpdateFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from requests import RequestException
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
+    UpdateFailed,
 )
 
 from . import CONF_UPDATED_AT
